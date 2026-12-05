@@ -29,4 +29,6 @@ ZIP의 목록과 디렉터리 속성만 확인합니다. 항목을 추출하거�
 python3 -m unittest discover -s tests -v
 ```
 
-공개 라이선스는 별도로 결정할 예정입니다.
+## 라이선스
+
+[MIT 라이선스](LICENSE)로 배포합니다.
