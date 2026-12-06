@@ -4,6 +4,7 @@ import argparse
 import stat
 import sys
 import zipfile
+from pathlib import PureWindowsPath
 
 
 class ArgumentParser(argparse.ArgumentParser):
@@ -14,27 +15,35 @@ class ArgumentParser(argparse.ArgumentParser):
         super().error(safe_message)
 
 
+def strip_leading_dot_slashes(path):
+    start = 0
+    while path.startswith("./", start):
+        start += 2
+    return path[start:]
+
+
 def relative_file_path(value):
-    if any(part in ("", ".", "..") for part in value.split("/")):
+    path = strip_leading_dot_slashes(value)
+    if PureWindowsPath(path).drive or any(part in ("", ".", "..") for part in path.split("/")):
         raise argparse.ArgumentTypeError(f"expected a relative file path: {ascii(value)}")
-    return value
+    return path
 
 
 def read_entries(archive_path):
     paths = set()
     files = set()
+    directories = set()
     with zipfile.ZipFile(archive_path) as archive:
         for entry in archive.infolist():
             name = entry.orig_filename
             paths.add(name)
-            is_directory = (
-                name.endswith("/")
-                or bool(entry.external_attr & 0x10)
-                or (entry.create_system == 3 and stat.S_ISDIR(entry.external_attr >> 16))
-            )
-            if not is_directory:
-                files.add(name)
-    return paths, files
+            path = strip_leading_dot_slashes(name)
+            unix_type = stat.S_IFMT(entry.external_attr >> 16) if entry.create_system == 3 else 0
+            if name.endswith("/") or entry.external_attr & 0x10 or unix_type == stat.S_IFDIR:
+                directories.add(path.removesuffix("/"))
+            elif unix_type in (0, stat.S_IFREG):
+                files.add(path)
+    return paths, files, directories
 
 
 def main(argv=None):
@@ -55,10 +64,10 @@ def main(argv=None):
 
     archive_path = args.archive
     try:
-        paths, files = read_entries(archive_path)
+        paths, files, directories = read_entries(archive_path)
         if args.against is not None:
             archive_path = args.against
-            baseline_paths, _ = read_entries(archive_path)
+            baseline_paths, _, _ = read_entries(archive_path)
     except (OSError, zipfile.BadZipFile, UnicodeError, NotImplementedError, OverflowError) as error:
         print(
             f"error: cannot read ZIP {ascii(archive_path)}: {ascii(str(error))}",
@@ -66,9 +75,12 @@ def main(argv=None):
         )
         return 3
 
-    violations = [
-        (path, "required file is missing") for path in set(args.require) - files
-    ]
+    required = set(args.require)
+    violations = [(path, "required file is missing") for path in required - files]
+    violations.extend(
+        (path, "required path is both a file and a directory")
+        for path in required & files & directories
+    )
     for path in paths:
         components = path.split("/")
         if ".env" in components:
